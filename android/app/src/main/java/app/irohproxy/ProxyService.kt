@@ -39,22 +39,31 @@ class ProxyService : VpnService() {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var stopped = false
     private var dnsWatch: ConnectivityManager.NetworkCallback? = null
+    private var pathCheck: Runnable? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            Prefs(this).resumeSpec = null
             shutdown()
             return START_NOT_STICKY
         }
-        // No spec: Android started us (Always-on VPN, or after a reboot), so use the saved setup.
-        val spec = intent?.getStringExtra(EXTRA_SPEC)
+        val prefs = Prefs(this)
+        // No intent: the system restarted us after killing the process (START_STICKY).
+        val resume = intent == null || intent.action == ACTION_RESUME
+        // No spec otherwise: Android started us for Always-on VPN, so use the saved setup.
+        val spec = if (resume) prefs.resumeSpec else intent?.getStringExtra(EXTRA_SPEC)
+        if (resume && spec == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         stopped = false
         Native.init(applicationContext)
         startForeground(notification("Connecting…"))
         State.error = null
         State.connecting = true
-        val prefs = Prefs(this)
         // Android expects a VPN when it started us itself.
         val vpn = spec == null || intent?.getBooleanExtra(EXTRA_VPN, false) == true
+        prefs.resumeSpec = spec.takeIf { !vpn }
         worker.execute {
             val result = runCatching {
                 Native.setRelay(prefs.relay)
@@ -74,13 +83,39 @@ class ProxyService : VpnService() {
                     val n = State.forwards.values.count { it != null }
                     val text = "Forwarding $n service${if (n == 1) "" else "s"}${if (vpn) " · VPN on" else ""}"
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(text))
+                    watchPaths(text)
                 }.onFailure {
                     State.error = it.message
                     shutdown()
                 }
             }
         }
-        return START_NOT_STICKY
+        return if (vpn) START_NOT_STICKY else START_STICKY
+    }
+
+    /** Says in the notification when a connection stays on a relay, which is much slower than a
+     *  direct one. Two checks in a row, as connections start on a relay. */
+    private fun watchPaths(text: String) {
+        pathCheck?.let(main::removeCallbacks)
+        var relayed = 0
+        var shown = false
+        val check = object : Runnable {
+            override fun run() = worker.execute {
+                val slow = runCatching { PathInfo.parse(Native.paths()).values.any { it.relay } }.getOrDefault(false)
+                main.post {
+                    if (stopped || pathCheck !== this) return@post
+                    relayed = if (slow) relayed + 1 else 0
+                    if ((relayed >= 2) != shown) {
+                        shown = !shown
+                        val t = if (shown) "$text · slow: using a relay" else text
+                        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(t))
+                    }
+                    main.postDelayed(this, PATHS_INTERVAL_MS)
+                }
+            }
+        }
+        pathCheck = check
+        main.postDelayed(check, PATHS_INTERVAL_MS)
     }
 
     /** The user turned the VPN off in system settings, or another VPN took over. */
@@ -93,6 +128,8 @@ class ProxyService : VpnService() {
     private fun shutdown() {
         if (stopped) return
         stopped = true
+        pathCheck?.let(main::removeCallbacks)
+        pathCheck = null
         State.running = false
         State.connecting = false
         State.vpn = false
@@ -189,8 +226,10 @@ class ProxyService : VpnService() {
         private const val CHANNEL = "connection"
         private const val NOTIFICATION = 1
         private const val ACTION_STOP = "stop"
+        private const val ACTION_RESUME = "resume"
         private const val EXTRA_SPEC = "spec"
         private const val EXTRA_VPN = "vpn"
+        private const val PATHS_INTERVAL_MS = 30_000L
 
         /** Serializes start/stop so a quick Stop then Start can't run out of order. */
         private val worker = Executors.newSingleThreadExecutor()
@@ -200,6 +239,11 @@ class ProxyService : VpnService() {
             ctx.startForegroundService(
                 Intent(ctx, ProxyService::class.java).putExtra(EXTRA_SPEC, spec).putExtra(EXTRA_VPN, vpn),
             )
+        }
+
+        /** Connects again as in [Prefs.resumeSpec]. */
+        fun resume(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, ProxyService::class.java).setAction(ACTION_RESUME))
         }
 
         fun stop(ctx: Context) {

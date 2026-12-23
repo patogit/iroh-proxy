@@ -25,7 +25,10 @@ Then tap the power button to connect to every server at once. Each service shows
 with **Open** (in the browser) or **Copy**, and each server how its connection travels (direct or
 through a relay). A server's `name = "Home"` is shown unless the user names it themselves.
 
-To stay connected, including after a reboot, turn on **Always-on VPN** for the app in Android's VPN
+Without hostname services or an exit node, no VPN is needed, and the app reconnects by itself after a
+reboot if it was connected. Its notification says when a connection is slow because it uses a relay.
+
+To use the VPN all the time, including after a reboot, turn on **Always-on VPN** for the app in Android's VPN
 settings (the app has a button for it); leave "Block connections without VPN" off, since only the
 servers' traffic goes through the app.
 

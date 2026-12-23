@@ -154,6 +154,12 @@ class Prefs(ctx: Context) {
         if (port == null || port == svc.port) remove("port:${svc.key}") else putInt("port:${svc.key}", port)
     }.apply()
 
+    /** What to forward again after a reboot or a restart by the system; null when the user
+     *  disconnected, or connected with the VPN. */
+    var resumeSpec: String?
+        get() = p.getString("resume_spec", null)
+        set(v) = p.edit().putString("resume_spec", v).apply()
+
     /** Package names of apps whose traffic (and DNS) skips the VPN, e.g. Android Auto. */
     var excludedApps: Set<String>
         get() = p.getStringSet("excluded_apps", null).orEmpty()
