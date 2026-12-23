@@ -18,7 +18,7 @@
 use std::{
     collections::{HashMap, HashSet},
     io::Write as _,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -35,7 +35,7 @@ pub mod dns;
 pub mod socks;
 use iroh::{
     EndpointId, RelayMode, SecretKey, TransportAddr,
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    endpoint::{BindOpts, Connection, RecvStream, SendStream, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use n0_future::StreamExt;
@@ -200,9 +200,20 @@ fn graviola_cpu_supported() -> bool {
 /// setting it on the server alone is enough; a client left on n0 still gets QUIC address
 /// discovery from n0 for hole punching.
 pub async fn bind(key: SecretKey, relay: Option<RelayUrl>) -> Result<Endpoint> {
+    bind_port(key, relay, None).await
+}
+
+/// [`bind`] on a fixed UDP `port`, if given. Fails if the port is taken.
+async fn bind_port(key: SecretKey, relay: Option<RelayUrl>, port: Option<u16>) -> Result<Endpoint> {
     let mut b = Endpoint::builder(presets::N0)
         .crypto_provider(crypto_provider())
         .secret_key(key);
+    if let Some(port) = port {
+        // IPv6 stays optional, as with iroh's defaults: the host may not have it.
+        b = b
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port))?
+            .bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, port), BindOpts::default().set_is_required(false))?;
+    }
     if let Some(url) = &relay {
         b = b.relay_mode(RelayMode::custom([url.clone()]));
     }
@@ -319,6 +330,8 @@ pub struct ServerConfig {
     pub exit_lan: bool,
     /// Shown to clients as this server's name.
     pub name: Option<String>,
+    /// UDP port to listen on (IPv4 and IPv6), for a firewall rule or port forward. Default: random.
+    pub port: Option<u16>,
     /// Where invites and the clients that redeemed them are kept (`invites`, `allowed`).
     pub state_dir: Option<PathBuf>,
 }
@@ -667,8 +680,9 @@ pub async fn serve(key: SecretKey, relay: Option<RelayUrl>, cfg: ServerConfig) -
         }
     }
     let allowed = Arc::new(Allowed::new(cfg.allowed.clone(), cfg.state_dir.as_deref()));
+    let port = cfg.port;
     let proxy = Proxy { cfg: Arc::new(cfg), allowed };
-    Ok(Router::builder(bind(key, relay).await?).accept(ALPN, proxy).spawn())
+    Ok(Router::builder(bind_port(key, relay, port).await?).accept(ALPN, proxy).spawn())
 }
 
 // ---------- client ----------

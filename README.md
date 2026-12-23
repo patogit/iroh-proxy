@@ -130,6 +130,7 @@ key_file = "server.key"
 name = "Home"
 relay = "https://relay.example.com"   # optional; host alone also works
 state_dir = "./state"                 # optional; defaults to key_file's directory
+port = 4433                           # optional; fixed UDP port, for a port forward; default random
 allowed = [                           # optional; combined with state_dir/allowed
   "0123456789abcdef...",
 ]
